@@ -28,6 +28,7 @@ pub fn sidebar<'a>(role_id: NonZeroU32) -> Element<'a, Message> {
                     .center_x(Length::Fill)
                     .width(Length::Fill)
             )
+            .on_press(Message::ShowGrades)
             .width(Length::Fill),
             Button::new(
                 container(text("О программе"))

@@ -56,7 +56,6 @@ pub struct TeacherDashboard {
     disciplines: Vec<DisciplineInfo>,
     selected_discipline: Option<DisciplineInfo>,
     students: Vec<StudentGrade>,
-    loading: bool,
     pool: PgPool,
 }
 
@@ -77,7 +76,6 @@ impl TeacherDashboard {
             disciplines: Vec::new(),
             selected_discipline: None,
             students: Vec::new(),
-            loading: false,
             pool: pool.clone(),
         }
     }
@@ -285,7 +283,32 @@ impl TeacherDashboard {
         )
     }
 
-    pub fn view(&self, user: &User) -> Element<'_, Message> {
+    pub fn view_main(&self, user: &User) -> Element<'_, Message> {
+        let header_row = row![
+            text(format!("Добро пожаловать, {}!", user.login)).size(20),
+            Space::new().width(Length::Fill),
+            Button::new("Выйти").on_press(Message::Logout),
+        ]
+        .padding(10);
+
+        let sidebar = sidebar(NonZeroU32::new(user.role.id as u32).unwrap());
+
+        let content = column![
+            text("Главная страница преподавателя").size(24),
+            text("Здесь будет отображаться общая информация, расписание и т.д."),
+        ]
+        .spacing(20);
+
+        container(row![
+            sidebar,
+            column![header_row, content]
+                .spacing(15)
+                .padding(Padding::from([0, 10])),
+        ])
+        .into()
+    }
+
+    pub fn view_grades(&self, user: &User) -> Element<'_, Message> {
         let header_row = row![
             text(format!("Добро пожаловать, {}!", user.login)).size(20),
             Space::new().width(Length::Fill),
@@ -309,7 +332,7 @@ impl TeacherDashboard {
         .placeholder("Выберите дисциплину")
         .width(Length::Fixed(300.0));
 
-        let table: Element<Message> = if let (Some(group), Some(discipline)) =
+        let table: Element<Message> = if let (Some(_), Some(discipline)) =
             (&self.selected_group, &self.selected_discipline)
         {
             if self.students.is_empty() {

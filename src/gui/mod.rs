@@ -31,6 +31,7 @@ pub enum Message {
     SelectGrade(usize),
     GoBack,
     ShowProfile,
+    ShowGrades,
     ShowMain(NonZeroU32),
     TeacherSelectGroup(GroupInfo),
     TeacherSelectDiscipline(DisciplineInfo),
@@ -43,7 +44,8 @@ pub enum Message {
 pub enum AppView {
     Student,
     Profile,
-    Teacher,
+    TeacherMain,
+    TeacherGrades,
     Admin,
 }
 
@@ -102,12 +104,11 @@ impl DecanatApp {
             }
             Message::LoginSuccess(user) => {
                 self.current_user = Some(user.clone());
-
                 self.app_view = match user.role.id {
                     1 => AppView::Student,
                     2 => {
                         let task = self.teacher_dashboard.set_teacher_id(user.id as u64);
-                        self.app_view = AppView::Teacher;
+                        self.app_view = AppView::TeacherMain;
                         return task;
                     }
                     3 => AppView::Admin,
@@ -142,7 +143,7 @@ impl DecanatApp {
             Message::ShowMain(role_id) => {
                 self.app_view = match role_id.get() {
                     1 => AppView::Student,
-                    2 => AppView::Teacher,
+                    2 => AppView::TeacherMain,
                     3 => AppView::Admin,
                     _ => panic!("Invalid RoleID login!"),
                 };
@@ -164,6 +165,17 @@ impl DecanatApp {
             Message::TeacherSelectDiscipline(discipline) => {
                 self.teacher_dashboard.select_discipline(discipline)
             }
+            Message::ShowGrades => {
+                if let Some(user) = &self.current_user {
+                    match user.role.id {
+                        1 => self.app_view = AppView::Student,
+                        2 => self.app_view = AppView::TeacherGrades,
+                        3 => self.app_view = AppView::Admin,
+                        _ => panic!("Invalid RoleID login!"),
+                    }
+                }
+                Task::none()
+            }
             Message::Error(err) => {
                 eprint!("{err}");
                 Task::none()
@@ -176,7 +188,8 @@ impl DecanatApp {
             match self.app_view {
                 AppView::Profile => self.profile_page.view(user),
                 AppView::Student => self.student_dashboard.view(user),
-                AppView::Teacher => self.teacher_dashboard.view(user),
+                AppView::TeacherMain => self.teacher_dashboard.view_main(user),
+                AppView::TeacherGrades => self.teacher_dashboard.view_grades(user),
                 AppView::Admin => self.admin_dashboard.view(user),
             }
         } else {

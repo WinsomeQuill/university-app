@@ -3,16 +3,6 @@ use sqlx::Error;
 use sqlx::FromRow;
 use sqlx::PgPool;
 
-#[derive(Debug, FromRow)]
-pub struct GradeWithDetails {
-    #[sqlx(flatten)]
-    pub grade: Grade,
-    #[sqlx(flatten)]
-    pub curriculum: Curriculum,
-    #[sqlx(flatten)]
-    pub discipline: Discipline,
-}
-
 pub async fn authenticate(
     pool: &PgPool,
     login: &str,
