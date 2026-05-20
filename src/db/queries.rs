@@ -1,7 +1,8 @@
-use crate::db::models::*;
 use sqlx::Error;
 use sqlx::FromRow;
 use sqlx::PgPool;
+
+use crate::db::models::*;
 
 pub async fn authenticate(
     pool: &PgPool,
@@ -216,4 +217,34 @@ pub async fn save_grade_to_db(
     }
 
     Ok(())
+}
+
+pub async fn get_teacher_schedule(
+    pool: &PgPool,
+    teacher_id: i64,
+    weekday: i32,
+) -> Result<Vec<TeacherScheduleItem>, Error> {
+    let rows = sqlx::query_as::<_, TeacherScheduleItem>(
+        r#"
+        SELECT
+            s.starttime AS start_time,
+            s.endtime AS end_time,
+            g.groupnumber AS group_number,
+            d.name AS discipline_name,
+            s.classroom,
+            lt.name AS lesson_type_name
+        FROM schedule s
+        JOIN curriculum c ON s.curriculumid = c.id
+        JOIN groups g ON c.groupid = g.id
+        JOIN disciplines d ON c.disciplineid = d.id
+        JOIN lessonTypes lt ON s.lessontypeid = lt.id
+        WHERE c.teacherid = $1 AND s.weekday = $2
+        ORDER BY s.starttime
+        "#,
+    )
+    .bind(teacher_id)
+    .bind(weekday)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
 }

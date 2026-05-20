@@ -1,6 +1,3 @@
-mod db;
-mod gui;
-
 use db::init_db_from_file;
 use dotenvy::dotenv;
 use gui::{DecanatApp, Message};
@@ -43,3 +40,7 @@ fn update(state: &mut DecanatApp, message: Message) -> Task<Message> {
 fn view(state: &DecanatApp) -> iced::Element<'_, Message> {
     state.view()
 }
+
+mod db;
+mod gui;
+mod utils;

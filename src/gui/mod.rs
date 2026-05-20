@@ -9,13 +9,13 @@ use iced::{Element, Task};
 use sqlx::PgPool;
 use std::num::NonZeroU32;
 
-use crate::db::User;
+use crate::db::{TeacherScheduleItem, User};
 use crate::gui::{
     admin_dashboard::AdminDashboard, login::LoginScreen, student_dashboard::StudentDashboard,
     teacher_dashboard::TeacherDashboard,
 };
 
-use self::teacher_dashboard::StudentGrade;
+use self::teacher_dashboard::{StudentGrade, TeacherStats};
 use self::{
     profile::ProfilePage,
     teacher_dashboard::{DisciplineInfo, GroupInfo},
@@ -36,8 +36,15 @@ pub enum Message {
     TeacherSelectGroup(GroupInfo),
     TeacherSelectDiscipline(DisciplineInfo),
     TeacherSaveGrade(i64, String),
-    TeacherDataLoaded((Vec<GroupInfo>, Vec<DisciplineInfo>)),
+    TeacherDashboardDataLoaded {
+        groups: Vec<GroupInfo>,
+        disciplines: Vec<DisciplineInfo>,
+        schedule: Vec<TeacherScheduleItem>,
+        stats: TeacherStats,
+    },
+    TeacherChangeDay(i32),
     TeacherStudentsLoaded(Vec<StudentGrade>),
+    TeacherScheduleLoaded(Vec<TeacherScheduleItem>),
     Error(String),
 }
 
@@ -152,11 +159,23 @@ impl DecanatApp {
             Message::TeacherSaveGrade(student_id, grade) => {
                 self.teacher_dashboard.save_grade(student_id, grade)
             }
-            Message::TeacherDataLoaded((groups, disciplines)) => {
+            Message::TeacherDashboardDataLoaded {
+                groups,
+                disciplines,
+                schedule,
+                stats,
+            } => {
                 self.teacher_dashboard.set_groups(groups);
                 self.teacher_dashboard.set_disciplines(disciplines);
+                self.teacher_dashboard.update_schedule(schedule);
+                self.teacher_dashboard.update_stats(stats);
                 Task::none()
             }
+            Message::TeacherScheduleLoaded(schedule) => {
+                self.teacher_dashboard.update_schedule(schedule);
+                Task::none()
+            }
+            Message::TeacherChangeDay(day) => self.teacher_dashboard.load_schedule_for_day(day),
             Message::TeacherStudentsLoaded(grades) => {
                 self.teacher_dashboard.set_students(grades);
                 Task::none()

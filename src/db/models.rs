@@ -119,3 +119,13 @@ pub struct GroupWithSpecialtyFaculty {
     pub specialty_name: String,
     pub faculty_name: String,
 }
+
+#[derive(Debug, FromRow, Clone)]
+pub struct TeacherScheduleItem {
+    pub start_time: NaiveTime,
+    pub end_time: NaiveTime,
+    pub group_number: String,
+    pub discipline_name: String,
+    pub classroom: String,
+    pub lesson_type_name: String,
+}

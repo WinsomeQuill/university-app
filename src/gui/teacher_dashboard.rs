@@ -1,13 +1,14 @@
 use crate::{
     Message,
     db::{
-        User,
+        TeacherScheduleItem, User,
         queries::{
             get_disciplines_by_teacher, get_groups_by_teacher,
-            get_students_by_discipline_and_group, save_grade_to_db,
+            get_students_by_discipline_and_group, get_teacher_schedule, save_grade_to_db,
         },
     },
     gui::sidebar::sidebar,
+    utils::current_weekday,
 };
 use iced::{
     Element, Length, Padding, Task,
@@ -49,6 +50,13 @@ pub struct StudentGrade {
     pub current_grade: String,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct TeacherStats {
+    total_groups: usize,
+    total_disciplines: usize,
+    total_students: usize,
+}
+
 pub struct TeacherDashboard {
     user_id: Option<u64>,
     groups: Vec<GroupInfo>,
@@ -56,6 +64,10 @@ pub struct TeacherDashboard {
     disciplines: Vec<DisciplineInfo>,
     selected_discipline: Option<DisciplineInfo>,
     students: Vec<StudentGrade>,
+    schedule_items: Vec<TeacherScheduleItem>,
+    selected_day: i32,
+    weekday_names: Vec<(i32, String)>,
+    stats: TeacherStats,
     pool: PgPool,
 }
 
@@ -77,11 +89,24 @@ impl TeacherDashboard {
             selected_discipline: None,
             students: Vec::new(),
             pool: pool.clone(),
+            schedule_items: Vec::new(),
+            selected_day: current_weekday(),
+            weekday_names: vec![
+                (1, "Понедельник".to_string()),
+                (2, "Вторник".to_string()),
+                (3, "Среда".to_string()),
+                (4, "Четверг".to_string()),
+                (5, "Пятница".to_string()),
+                (6, "Суббота".to_string()),
+                (7, "Воскресенье".to_string()),
+            ],
+            stats: TeacherStats::default(),
         }
     }
 
     pub fn set_teacher_id(&mut self, user_id: u64) -> Task<Message> {
         self.user_id = Some(user_id);
+        let selected_day = self.selected_day;
 
         let pool = self.pool.clone();
         Task::perform(
@@ -117,13 +142,65 @@ impl TeacherDashboard {
                     })
                     .collect::<Vec<DisciplineInfo>>();
 
-                Ok((groups, disciplines))
+                let schedule = get_teacher_schedule(&pool, user_id as i64, selected_day)
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+                // Статистика: количество групп и дисциплин
+                let stats = TeacherStats {
+                    total_groups: groups.len(),
+                    total_disciplines: disciplines.len(),
+                    total_students: 0, // можно позже подсчитать
+                };
+
+                Ok((groups, disciplines, schedule, stats))
             },
-            |res: Result<(Vec<GroupInfo>, Vec<DisciplineInfo>), String>| match res {
-                Ok(o) => Message::TeacherDataLoaded(o),
+            |res: Result<
+                (
+                    Vec<GroupInfo>,
+                    Vec<DisciplineInfo>,
+                    Vec<TeacherScheduleItem>,
+                    TeacherStats,
+                ),
+                String,
+            >| match res {
+                Ok(o) => Message::TeacherDashboardDataLoaded {
+                    groups: o.0,
+                    disciplines: o.1,
+                    schedule: o.2,
+                    stats: o.3,
+                },
                 Err(err) => Message::Error(err),
             },
         )
+    }
+
+    pub fn load_schedule_for_day(&mut self, day: i32) -> Task<Message> {
+        self.selected_day = day;
+        let pool = self.pool.clone();
+        let teacher_id = match self.user_id {
+            Some(id) => id as i64,
+            None => return Task::none(),
+        };
+        Task::perform(
+            async move {
+                get_teacher_schedule(&pool, teacher_id, day)
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            |res: Result<Vec<TeacherScheduleItem>, String>| match res {
+                Ok(schedule) => Message::TeacherScheduleLoaded(schedule),
+                Err(e) => Message::Error(e),
+            },
+        )
+    }
+
+    pub fn update_schedule(&mut self, schedule: Vec<TeacherScheduleItem>) {
+        self.schedule_items = schedule;
+    }
+
+    pub fn update_stats(&mut self, stats: TeacherStats) {
+        self.stats = stats;
     }
 
     pub fn set_groups(&mut self, groups: Vec<GroupInfo>) {
@@ -291,13 +368,75 @@ impl TeacherDashboard {
         ]
         .padding(10);
 
-        let sidebar = sidebar(NonZeroU32::new(user.role.id as u32).unwrap());
+        // Статистика
+        let stats_row = row![
+            text(format!("Групп: {}", self.stats.total_groups)).size(16),
+            Space::new().width(Length::Fixed(20.0)),
+            text(format!("Дисциплин: {}", self.stats.total_disciplines)).size(16),
+            Space::new().width(Length::Fixed(20.0)),
+            // TODO: А нужно ли кол-во студентов?
+            text(format!("Студентов: {}", self.stats.total_students)).size(16),
+        ]
+        .spacing(10);
+
+        // Выбор дня недели (кнопки)
+        let mut day_buttons = row![].spacing(5);
+        for (id, name) in &self.weekday_names {
+            let button_style = if *id == self.selected_day {
+                // Активный день – подсвечиваем (стиль)
+                Button::new(text(name))
+                    .on_press(Message::TeacherChangeDay(*id))
+                    .style(|theme, status| {
+                        // можно сделать свой стиль для активного дня
+                        iced::widget::button::primary(theme, status)
+                    })
+            } else {
+                Button::new(text(name)).on_press(Message::TeacherChangeDay(*id))
+            };
+            day_buttons = day_buttons.push(button_style);
+        }
+
+        // Таблица расписания
+        let schedule_table = if self.schedule_items.is_empty() {
+            container(text("Нет занятий в выбранный день")).width(Length::Fill)
+        } else {
+            let header = row![
+                text("Время").width(Length::FillPortion(2)),
+                text("Группа").width(Length::FillPortion(2)),
+                text("Дисциплина").width(Length::FillPortion(4)),
+                text("Аудитория").width(Length::FillPortion(2)),
+                text("Тип").width(Length::FillPortion(2)),
+            ]
+            .spacing(10)
+            .padding(5);
+
+            let mut rows = Column::new().push(header);
+            for item in &self.schedule_items {
+                let row_content = row![
+                    text(format!("{} - {}", item.start_time, item.end_time))
+                        .width(Length::FillPortion(2)),
+                    text(&item.group_number).width(Length::FillPortion(2)),
+                    text(&item.discipline_name).width(Length::FillPortion(4)),
+                    text(&item.classroom).width(Length::FillPortion(2)),
+                    text(&item.lesson_type_name).width(Length::FillPortion(2)),
+                ]
+                .spacing(10)
+                .padding(5);
+                rows = rows.push(row_content);
+            }
+            container(rows)
+        };
 
         let content = column![
             text("Главная страница преподавателя").size(24),
-            text("Здесь будет отображаться общая информация, расписание и т.д."),
+            stats_row,
+            text("Расписание занятий:").size(18),
+            day_buttons,
+            schedule_table,
         ]
         .spacing(20);
+
+        let sidebar = sidebar(NonZeroU32::new(user.role.id as u32).unwrap());
 
         container(row![
             sidebar,
