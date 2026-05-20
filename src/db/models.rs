@@ -23,7 +23,7 @@ pub struct Role {
 
 #[derive(Debug, Clone, FromRow)]
 pub struct Student {
-    pub student_id: i32,
+    pub student_id: i64,
     pub last_name: String,
     pub first_name: String,
     pub middle_name: Option<String>,
@@ -39,13 +39,13 @@ pub struct Group {
     pub group_id: i32,
     pub group_number: String,
     pub formation_year: i32,
-    pub specialty: String,
-    pub faculty: String,
+    pub specialtyid: i32,
+    pub facultyid: i32,
 }
 
 #[derive(Debug, Clone, FromRow)]
 pub struct Teacher {
-    pub teacher_id: i32,
+    pub teacher_id: i64,
     pub last_name: String,
     pub first_name: String,
     pub middle_name: Option<String>,
@@ -57,10 +57,10 @@ pub struct Teacher {
 
 #[derive(Debug, Clone, FromRow)]
 pub struct Discipline {
-    pub discipline_id: i32,
+    pub discipline_id: i64,
     pub name: String,
     pub hours: i32,
-    pub control_form: String,
+    pub controlformid: i32,
     pub semester: i32,
 }
 
@@ -68,15 +68,15 @@ pub struct Discipline {
 pub struct Curriculum {
     pub curriculum_id: i32,
     pub group_id: i32,
-    pub discipline_id: i32,
-    pub teacher_id: i32,
+    pub discipline_id: i64,
+    pub teacher_id: i64,
     pub semester: i32,
 }
 
 #[derive(Debug, Clone, FromRow)]
 pub struct Grade {
     pub grade_id: i32,
-    pub student_id: i32,
+    pub student_id: i64,
     pub curriculum_id: i32,
     pub score: Option<i32>,
     pub grade_letter: Option<String>,
@@ -93,4 +93,29 @@ pub struct Schedule {
     pub end_time: NaiveTime,
     pub classroom: String,
     pub lesson_type: String,
+}
+
+#[derive(Debug, FromRow, Clone)]
+pub struct StudentWithGrade {
+    #[sqlx(flatten)]
+    pub student: Student,
+    pub grade_name: Option<String>,
+    pub score: Option<i32>,
+}
+
+#[derive(Debug, FromRow, Clone)]
+pub struct DisciplineWithControlForm {
+    #[sqlx(flatten)]
+    pub discipline: Discipline,
+    pub control_form_name: String,
+    pub group_id: i32,
+    pub group_name: String,
+}
+
+#[derive(Debug, FromRow, Clone)]
+pub struct GroupWithSpecialtyFaculty {
+    #[sqlx(flatten)]
+    pub group: Group,
+    pub specialty_name: String,
+    pub faculty_name: String,
 }

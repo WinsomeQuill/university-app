@@ -3,7 +3,7 @@
 -- \c university_db;
 
 -- ======================================================
--- 1. Справочные таблицы
+-- 1. Справочные таблицы (базовые)
 -- ======================================================
 
 -- Роли пользователей
@@ -24,23 +24,35 @@ CREATE TABLE IF NOT EXISTS LessonTypes (
     Name VARCHAR(30) NOT NULL UNIQUE
 );
 
--- Типы занятий
+-- Типы оценок (буквенные/словесные)
 CREATE TABLE IF NOT EXISTS GradeTypes (
     ID SERIAL PRIMARY KEY,
     Name VARCHAR(30) NOT NULL UNIQUE
+);
+
+-- Специальности (перенесено перед Groups)
+CREATE TABLE IF NOT EXISTS Specialties (
+    ID SERIAL PRIMARY KEY,
+    Name VARCHAR(150) NOT NULL UNIQUE
+);
+
+-- Факультеты
+CREATE TABLE IF NOT EXISTS Faculties (
+    ID SERIAL PRIMARY KEY,
+    Name VARCHAR(150) NOT NULL UNIQUE
 );
 
 -- ======================================================
 -- 2. Основные таблицы
 -- ======================================================
 
--- Таблица групп
+-- Таблица групп (теперь ссылается на Specialties и Faculties)
 CREATE TABLE IF NOT EXISTS Groups (
     ID SERIAL PRIMARY KEY,
     GroupNumber VARCHAR(20) NOT NULL UNIQUE,
     FormationYear INT NOT NULL CHECK (FormationYear BETWEEN 1990 AND 2030),
-    Specialty VARCHAR(100) NOT NULL,
-    Faculty VARCHAR(100) NOT NULL
+    SpecialtyID INT NOT NULL REFERENCES Specialties(ID),
+    FacultyID INT NOT NULL REFERENCES Faculties(ID)
 );
 
 -- Таблица пользователей (аутентификация)
@@ -149,12 +161,19 @@ INSERT INTO GradeTypes (Name) VALUES
     ('Не зачтено')
 ON CONFLICT (Name) DO NOTHING;
 
--- ======================================================
--- 4. Создание пользователя-администратора
---    (пароль: admin123, хэш сгенерирован bcrypt)
--- ======================================================
+INSERT INTO Specialties (Name) VALUES
+    ('Информационные системы и технологии'),
+    ('Программная инженерия'),
+    ('Прикладная математика и информатика'),
+    ('Бизнес-информатика')
+ON CONFLICT (Name) DO NOTHING;
 
--- Создаем админа
+INSERT INTO Faculties (Name) VALUES
+    ('Факультет информационных технологий'),
+    ('Факультет прикладной математики'),
+    ('Экономический факультет')
+ON CONFLICT (Name) DO NOTHING;
+
 -- ======================================================
 -- 4. Создание пользователя-администратора
 -- ======================================================
@@ -169,6 +188,9 @@ ON CONFLICT (Login) DO NOTHING;
 -- 5. Индексы для производительности
 -- ======================================================
 
+-- Индексы на внешние ключи
+CREATE INDEX IF NOT EXISTS idx_groups_specialty ON Groups(SpecialtyID);
+CREATE INDEX IF NOT EXISTS idx_groups_faculty ON Groups(FacultyID);
 CREATE INDEX IF NOT EXISTS idx_students_group ON Students(GroupID);
 CREATE INDEX IF NOT EXISTS idx_curriculum_group ON Curriculum(GroupID);
 CREATE INDEX IF NOT EXISTS idx_curriculum_teacher ON Curriculum(TeacherID);
@@ -177,3 +199,6 @@ CREATE INDEX IF NOT EXISTS idx_schedule_day ON Schedule(WeekDay);
 CREATE INDEX IF NOT EXISTS idx_users_role ON Users(RoleID);
 CREATE INDEX IF NOT EXISTS idx_disciplines_controlform ON Disciplines(ControlFormID);
 CREATE INDEX IF NOT EXISTS idx_schedule_lessontype ON Schedule(LessonTypeID);
+CREATE INDEX IF NOT EXISTS idx_specialties_name ON Specialties(Name);
+CREATE INDEX IF NOT EXISTS idx_faculties_name ON Faculties(Name);
+

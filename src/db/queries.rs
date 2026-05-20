@@ -57,39 +57,173 @@ pub async fn get_student_by_user_id(pool: &PgPool, user_id: i32) -> Result<Optio
         .await
 }
 
-pub async fn get_grades_for_student(
+pub async fn get_students_by_discipline_and_group(
     pool: &PgPool,
-    student_id: i32,
-) -> Result<Vec<GradeWithDetails>, Error> {
-    let rows = sqlx::query_as::<_, GradeWithDetails>(
+    discipline_id: i64,
+    group_id: i32,
+) -> Result<Vec<StudentWithGrade>, Error> {
+    let rows = sqlx::query_as::<_, StudentWithGrade>(
         r#"
-        SELECT 
-            g.grade_id as "grade_id",
-            g.student_id as "student_id",
-            g.score as "score",
-            g.grade_letter as "grade_letter",
-            g.date_received as "date_received",
-            g.control_type as "control_type",
-            c.curriculum_id as "curriculum_id",
-            c.group_id as "group_id",
-            c.discipline_id as "curriculum_discipline_id",
-            c.teacher_id as "teacher_id",
-            c.semester as "semester",
-            d.discipline_id as "discipline_id",
-            d.name as "discipline_name",
-            d.hours as "hours",
-            d.control_form as "discipline_control_form",
-            d.semester as "discipline_semester"
-        FROM grades g
-        JOIN curriculum c ON g.curriculum_id = c.curriculum_id
-        JOIN disciplines d ON c.discipline_id = d.discipline_id
-        WHERE g.student_id = $1
+        SELECT
+            s.id AS student_id,
+            s.lastname AS last_name,
+            s.firstname AS first_name,
+            s.middlename AS middle_name,
+            s.recordbooknumber AS record_book_number,
+            s.phone,
+            s.email,
+            s.admissiondate AS admission_date,
+            s.groupid as group_id,
+            gt.name AS grade_name,
+            gr.score
+        FROM students s
+        JOIN groups g ON s.groupId = g.id
+        JOIN curriculum c ON c.groupId = g.id
+        LEFT JOIN grades gr ON gr.studentId = s.id AND gr.curriculumId = c.id
+        LEFT JOIN gradeTypes gt ON gr.gradeTypeId = gt.id
+        WHERE c.disciplineId = $1
+          AND g.id = $2
+        ORDER BY s.lastName, s.firstName
         "#,
     )
-    .bind(student_id)
+    .bind(discipline_id)
+    .bind(group_id)
     .fetch_all(pool)
     .await?;
     Ok(rows)
 }
 
-// Аналогично остальные CRUD операции...
+pub async fn get_disciplines_by_teacher(
+    pool: &PgPool,
+    teacher_id: u64,
+) -> Result<Vec<DisciplineWithControlForm>, Error> {
+    let rows = sqlx::query_as::<_, DisciplineWithControlForm>(
+        r#"
+        SELECT
+            d.id AS discipline_id,
+            d.name,
+            d.hours,
+            d.semester,
+            cf.name AS control_form_name,
+            d.controlFormId,
+            g.id AS group_id,
+            g.groupnumber AS group_name
+        FROM disciplines d
+        JOIN curriculum c ON c.disciplineId = d.id
+        JOIN teachers t ON c.teacherId = t.id
+        JOIN controlForms cf ON d.controlFormId = cf.id
+        JOIN groups g ON c.groupId = g.id
+        WHERE t.id = $1
+        GROUP BY d.id, d.name, d.hours, d.semester, cf.name, d.controlFormId, g.id, g.groupNumber
+        ORDER BY g.groupNumber, d.name
+        "#,
+    )
+    .bind(teacher_id as i64)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+pub async fn get_groups_by_teacher(
+    pool: &PgPool,
+    teacher_id: u64,
+) -> Result<Vec<GroupWithSpecialtyFaculty>, Error> {
+    let rows = sqlx::query_as::<_, GroupWithSpecialtyFaculty>(
+        r#"
+        SELECT
+            g.id AS group_id,
+            g.groupnumber AS group_number,
+            g.formationyear AS formation_year,
+            sp.name AS specialty_name,
+            f.name AS faculty_name,
+            g.specialtyid,
+            g.facultyid
+        FROM groups g
+        JOIN curriculum c ON c.groupId = g.id
+        JOIN teachers t ON c.teacherId = t.id
+        JOIN specialties sp ON g.specialtyId = sp.id
+        JOIN faculties f ON g.facultyId = f.id
+        WHERE t.id = $1
+        GROUP BY g.id, g.groupnumber, g.formationyear, sp.name, f.name, g.specialtyid, g.facultyid
+        ORDER BY g.groupnumber
+        "#,
+    )
+    .bind(teacher_id as i64)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+pub async fn save_grade_to_db(
+    pool: &PgPool,
+    student_id: i64,
+    discipline_id: i64,
+    group_id: i32,
+    teacher_id: i64,
+    grade_value: &str,
+) -> Result<(), Error> {
+    let curriculum_id = sqlx::query_scalar!(
+        r#"
+        SELECT id
+        FROM curriculum
+        WHERE disciplineid = $1::BIGINT AND groupid = $2 AND teacherid = $3::BIGINT
+        "#,
+        discipline_id,
+        group_id,
+        teacher_id
+    )
+    .fetch_one(pool)
+    .await?;
+
+    let (grade_type_id, score) = match grade_value {
+        "Отлично" => (1, Some(100)),
+        "Хорошо" => (2, Some(75)),
+        "Удовлетворительно" => (3, Some(55)),
+        "Неудовлетворительно" => (4, Some(30)),
+        "Зачтено" => (5, None),
+        "Не зачтено" => (6, None),
+        _ => return Err(Error::Protocol("Unknown grade".into())),
+    };
+
+    let grade_id = sqlx::query_scalar!(
+        r#"
+        SELECT id
+        FROM grades
+        WHERE studentid = $1::BIGINT AND curriculumid = $2
+        "#,
+        student_id,
+        curriculum_id
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    if let Some(grade_id) = grade_id {
+        sqlx::query!(
+            r#"
+            UPDATE grades
+            SET gradetypeid = $1, score = $2, datereceived = CURRENT_DATE
+            WHERE id = $3
+            "#,
+            grade_type_id,
+            score,
+            grade_id
+        )
+        .execute(pool)
+        .await?;
+    } else {
+        sqlx::query!(
+            r#"
+            INSERT INTO grades (studentid, curriculumid, gradetypeid, score, datereceived)
+            VALUES ($1::BIGINT, $2, $3, $4, CURRENT_DATE)
+            "#,
+            student_id,
+            curriculum_id,
+            grade_type_id,
+            score
+        )
+        .execute(pool)
+        .await?;
+    }
+
+    Ok(())
+}

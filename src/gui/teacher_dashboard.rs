@@ -1,8 +1,19 @@
-use crate::{Message, db::User, gui::sidebar::sidebar};
+use crate::{
+    Message,
+    db::{
+        User,
+        queries::{
+            get_disciplines_by_teacher, get_groups_by_teacher,
+            get_students_by_discipline_and_group, save_grade_to_db,
+        },
+    },
+    gui::sidebar::sidebar,
+};
 use iced::{
-    Element, Length, Padding,
+    Element, Length, Padding, Task,
     widget::{Button, Column, PickList, Space, column, container, row, text},
 };
+use sqlx::PgPool;
 use std::num::NonZeroU32;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -19,7 +30,7 @@ impl std::fmt::Display for GroupInfo {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DisciplineInfo {
-    pub id: i32,
+    pub id: i64,
     pub name: String,
     pub group_name: String,
     pub control_type: ControlForm,
@@ -33,149 +44,245 @@ impl std::fmt::Display for DisciplineInfo {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct StudentGrade {
-    pub student_id: i32,
+    pub student_id: i64,
     pub full_name: String,
     pub current_grade: String,
 }
 
 pub struct TeacherDashboard {
+    user_id: Option<u64>,
     groups: Vec<GroupInfo>,
     selected_group: Option<GroupInfo>,
     disciplines: Vec<DisciplineInfo>,
     selected_discipline: Option<DisciplineInfo>,
     students: Vec<StudentGrade>,
     loading: bool,
+    pool: PgPool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ControlForm {
     Exam,
     Credit,
+    Coursework,
+    Unknown,
 }
 
 impl TeacherDashboard {
-    pub fn new() -> Self {
-        let mut dashboard = Self {
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            user_id: None,
             groups: Vec::new(),
             selected_group: None,
             disciplines: Vec::new(),
             selected_discipline: None,
             students: Vec::new(),
             loading: false,
+            pool: pool.clone(),
+        }
+    }
+
+    pub fn set_teacher_id(&mut self, user_id: u64) -> Task<Message> {
+        self.user_id = Some(user_id);
+
+        let pool = self.pool.clone();
+        Task::perform(
+            async move {
+                let groups = get_groups_by_teacher(&pool, user_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+                let groups = groups
+                    .iter()
+                    .map(|x| GroupInfo {
+                        id: x.group.group_id,
+                        name: x.group.group_number.clone(),
+                    })
+                    .collect::<Vec<GroupInfo>>();
+
+                let disciplines = get_disciplines_by_teacher(&pool, user_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+
+                let disciplines = disciplines
+                    .iter()
+                    .map(|x| DisciplineInfo {
+                        id: x.discipline.discipline_id,
+                        name: x.discipline.name.clone(),
+                        group_name: x.group_name.clone(),
+                        control_type: match x.control_form_name.as_str() {
+                            "Экзамен" => ControlForm::Exam,
+                            "Зачёт" => ControlForm::Credit,
+                            "Курсовая" => ControlForm::Coursework,
+                            _ => ControlForm::Unknown,
+                        },
+                    })
+                    .collect::<Vec<DisciplineInfo>>();
+
+                Ok((groups, disciplines))
+            },
+            |res: Result<(Vec<GroupInfo>, Vec<DisciplineInfo>), String>| match res {
+                Ok(o) => Message::TeacherDataLoaded(o),
+                Err(err) => Message::Error(err),
+            },
+        )
+    }
+
+    pub fn set_groups(&mut self, groups: Vec<GroupInfo>) {
+        self.groups = groups;
+    }
+
+    pub fn set_disciplines(&mut self, disciplines: Vec<DisciplineInfo>) {
+        self.disciplines = disciplines;
+    }
+
+    pub fn set_students(&mut self, students: Vec<StudentGrade>) {
+        self.students = students;
+    }
+
+    pub fn select_group(&mut self, group: GroupInfo) -> Task<Message> {
+        self.selected_group = Some(group);
+        if self.selected_discipline.is_some() {
+            self.load_students_if_both_selected()
+        } else {
+            self.students.clear();
+            Task::none()
+        }
+    }
+
+    /// Выбрать дисциплину. Если группа уже выбрана, запускает загрузку студентов.
+    pub fn select_discipline(&mut self, discipline: DisciplineInfo) -> Task<Message> {
+        self.selected_discipline = Some(discipline);
+        if self.selected_group.is_some() {
+            self.load_students_if_both_selected()
+        } else {
+            self.students.clear();
+            Task::none()
+        }
+    }
+
+    fn load_students_if_both_selected(&self) -> Task<Message> {
+        let group = match &self.selected_group {
+            Some(g) => g,
+            None => return Task::none(),
         };
-        dashboard.load_groups();
-        dashboard.load_disciplines();
-        dashboard
+        let discipline = match &self.selected_discipline {
+            Some(d) => d,
+            None => return Task::none(),
+        };
+        let pool = self.pool.clone();
+        let group_id = group.id;
+        let discipline_id = discipline.id;
+        Task::perform(
+            async move {
+                let students_with_grades =
+                    get_students_by_discipline_and_group(&pool, discipline_id, group_id)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                let student_grades: Vec<StudentGrade> = students_with_grades
+                    .into_iter()
+                    .map(|swg| {
+                        let grade_display = if let Some(grade_name) = swg.grade_name {
+                            grade_name
+                        } else if let Some(score) = swg.score {
+                            score.to_string()
+                        } else {
+                            "—".to_string()
+                        };
+                        let full_name = format!(
+                            "{} {} {}",
+                            swg.student.last_name,
+                            swg.student.first_name,
+                            swg.student.middle_name.unwrap_or_default()
+                        );
+                        StudentGrade {
+                            student_id: swg.student.student_id,
+                            full_name,
+                            current_grade: grade_display,
+                        }
+                    })
+                    .collect();
+                Ok(student_grades)
+            },
+            |res: Result<Vec<StudentGrade>, String>| match res {
+                Ok(grades) => Message::TeacherStudentsLoaded(grades),
+                Err(e) => Message::Error(e),
+            },
+        )
     }
 
-    fn load_groups(&mut self) {
-        // TODO: загрузить из БД
-        self.groups = vec![
-            GroupInfo {
-                id: 1,
-                name: "1923".to_string(),
-            },
-            GroupInfo {
-                id: 2,
-                name: "1234".to_string(),
-            },
-        ];
-    }
-
-    fn load_disciplines(&mut self) {
-        // TODO: загрузить из БД
-        self.disciplines = vec![
-            DisciplineInfo {
-                id: 1,
-                name: "Математика".to_string(),
-                group_name: "ИВТ-31".to_string(),
-                control_type: ControlForm::Exam,
-            },
-            DisciplineInfo {
-                id: 2,
-                name: "Физика".to_string(),
-                group_name: "ИВТ-31".to_string(),
-                control_type: ControlForm::Exam,
-            },
-            DisciplineInfo {
-                id: 3,
-                name: "Программирование".to_string(),
-                group_name: "ИВТ-31".to_string(),
-                control_type: ControlForm::Credit,
-            },
-            DisciplineInfo {
-                id: 4,
-                name: "Базы данных".to_string(),
-                group_name: "ИВТ-32".to_string(),
-                control_type: ControlForm::Exam,
-            },
-        ];
-    }
-
-    fn load_students(&mut self, _group: &GroupInfo, _discipline: &DisciplineInfo) {
-        // TODO: загрузить из БД
-        self.students = vec![
-            StudentGrade {
-                student_id: 1,
-                full_name: "Иванов Иван Иванович".to_string(),
-                current_grade: "4".to_string(),
-            },
-            StudentGrade {
-                student_id: 2,
-                full_name: "Петрова Анна Сергеевна".to_string(),
-                current_grade: "5".to_string(),
-            },
-            StudentGrade {
-                student_id: 3,
-                full_name: "Сидоров Владимир Петрович".to_string(),
-                current_grade: "зачтено".to_string(),
-            },
-            StudentGrade {
-                student_id: 4,
-                full_name: "Кузнецова Елена Дмитриевна".to_string(),
-                current_grade: "—".to_string(),
-            },
-        ];
-    }
-
-    pub fn select_group(&mut self, group: GroupInfo) {
-        self.selected_group = Some(group.clone());
-        let discipline = self.selected_discipline.clone();
-        if let Some(discipline) = discipline {
-            self.load_students(&group, &discipline);
-        } else {
-            self.students.clear();
+    pub fn save_grade(&mut self, student_id: i64, new_grade: String) -> Task<Message> {
+        if new_grade.is_empty() {
+            return Task::none();
         }
-    }
+        let discipline = match &self.selected_discipline {
+            Some(d) => d.clone(),
+            None => return Task::none(),
+        };
+        let group = match &self.selected_group {
+            Some(g) => g.clone(),
+            None => return Task::none(),
+        };
+        let teacher_id = match self.user_id {
+            Some(id) => id as i64,
+            None => return Task::none(),
+        };
+        let pool = self.pool.clone();
+        let discipline_id = discipline.id;
+        let group_id = group.id;
+        let grade = new_grade.clone();
 
-    pub fn select_discipline(&mut self, discipline: DisciplineInfo) {
-        self.selected_discipline = Some(discipline.clone());
-        let group = self.selected_group.clone();
-        if let Some(group) = group {
-            self.load_students(&group, &discipline);
-        } else {
-            self.students.clear();
-        }
-    }
+        Task::perform(
+            async move {
+                // Сохраняем оценку
+                save_grade_to_db(
+                    &pool,
+                    student_id,
+                    discipline_id,
+                    group_id,
+                    teacher_id,
+                    &grade,
+                )
+                .await
+                .map_err(|err| err.to_string())?;
 
-    pub fn save_grade(&mut self, student_id: i32, new_grade: String) {
-        if let Some(student) = self
-            .students
-            .iter_mut()
-            .find(|s| s.student_id == student_id)
-        {
-            if new_grade.is_empty() {
-                return;
-            }
-            // TODO: сохранить в БД
-            println!(
-                "Сохранение оценки '{}' для студента {} по дисциплине {:?}",
-                new_grade,
-                student.full_name,
-                self.selected_discipline.as_ref().map(|d| &d.name)
-            );
-            student.current_grade = new_grade;
-        }
+                // После сохранения загружаем обновлённый список студентов
+                let students_with_grades =
+                    get_students_by_discipline_and_group(&pool, discipline_id, group_id)
+                        .await
+                        .map_err(|e| e.to_string())?;
+
+                let student_grades = students_with_grades
+                    .into_iter()
+                    .map(|swg| {
+                        let grade_display = if let Some(grade_name) = swg.grade_name {
+                            grade_name
+                        } else if let Some(score) = swg.score {
+                            score.to_string()
+                        } else {
+                            "—".to_string()
+                        };
+                        let full_name = format!(
+                            "{} {} {}",
+                            swg.student.last_name,
+                            swg.student.first_name,
+                            swg.student.middle_name.unwrap_or_default()
+                        );
+                        StudentGrade {
+                            student_id: swg.student.student_id,
+                            full_name,
+                            current_grade: grade_display,
+                        }
+                    })
+                    .collect();
+
+                Ok(student_grades)
+            },
+            |res: Result<Vec<StudentGrade>, String>| match res {
+                Ok(grades) => Message::TeacherStudentsLoaded(grades),
+                Err(e) => Message::Error(e),
+            },
+        )
     }
 
     pub fn view(&self, user: &User) -> Element<'_, Message> {
@@ -210,12 +317,13 @@ impl TeacherDashboard {
             } else {
                 let grade_options: &'static [&'static str] = match discipline.control_type {
                     ControlForm::Credit => &["Зачтено", "Не зачтено"],
-                    ControlForm::Exam => &[
+                    ControlForm::Exam | ControlForm::Coursework => &[
                         "Отлично",
                         "Хорошо",
                         "Удовлетворительно",
                         "Неудовлетворительно",
                     ],
+                    ControlForm::Unknown => unreachable!(),
                 };
 
                 let header = row![
@@ -270,4 +378,3 @@ impl TeacherDashboard {
         .into()
     }
 }
-

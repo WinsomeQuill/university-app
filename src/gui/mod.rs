@@ -10,13 +10,16 @@ use sqlx::PgPool;
 use std::num::NonZeroU32;
 
 use crate::db::User;
-use crate::gui::admin_dashboard::AdminDashboard;
-use crate::gui::login::LoginScreen;
-use crate::gui::student_dashboard::StudentDashboard;
-use crate::gui::teacher_dashboard::TeacherDashboard;
+use crate::gui::{
+    admin_dashboard::AdminDashboard, login::LoginScreen, student_dashboard::StudentDashboard,
+    teacher_dashboard::TeacherDashboard,
+};
 
-use self::profile::ProfilePage;
-use self::teacher_dashboard::{DisciplineInfo, GroupInfo};
+use self::teacher_dashboard::StudentGrade;
+use self::{
+    profile::ProfilePage,
+    teacher_dashboard::{DisciplineInfo, GroupInfo},
+};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -31,7 +34,10 @@ pub enum Message {
     ShowMain(NonZeroU32),
     TeacherSelectGroup(GroupInfo),
     TeacherSelectDiscipline(DisciplineInfo),
-    TeacherSaveGrade(i32, String),
+    TeacherSaveGrade(i64, String),
+    TeacherDataLoaded((Vec<GroupInfo>, Vec<DisciplineInfo>)),
+    TeacherStudentsLoaded(Vec<StudentGrade>),
+    Error(String),
 }
 
 pub enum AppView {
@@ -58,7 +64,7 @@ impl DecanatApp {
             current_user: None,
             login_screen: LoginScreen::new(),
             student_dashboard: StudentDashboard::new(),
-            teacher_dashboard: TeacherDashboard::new(),
+            teacher_dashboard: TeacherDashboard::new(pool.clone()),
             admin_dashboard: AdminDashboard::new(),
             profile_page: ProfilePage::new(),
             app_view: AppView::Student,
@@ -95,14 +101,19 @@ impl DecanatApp {
                 )
             }
             Message::LoginSuccess(user) => {
+                self.current_user = Some(user.clone());
+
                 self.app_view = match user.role.id {
                     1 => AppView::Student,
-                    2 => AppView::Teacher,
+                    2 => {
+                        let task = self.teacher_dashboard.set_teacher_id(user.id as u64);
+                        self.app_view = AppView::Teacher;
+                        return task;
+                    }
                     3 => AppView::Admin,
                     _ => panic!("Invalid RoleID login!"),
                 };
 
-                self.current_user = Some(user);
                 Task::none()
             }
             Message::Logout => {
@@ -137,16 +148,24 @@ impl DecanatApp {
                 };
                 Task::none()
             }
-            Message::TeacherSelectGroup(group) => {
-                self.teacher_dashboard.select_group(group);
-                Task::none()
-            }
-            Message::TeacherSelectDiscipline(discipline) => {
-                self.teacher_dashboard.select_discipline(discipline);
-                Task::none()
-            }
             Message::TeacherSaveGrade(student_id, grade) => {
-                self.teacher_dashboard.save_grade(student_id, grade);
+                self.teacher_dashboard.save_grade(student_id, grade)
+            }
+            Message::TeacherDataLoaded((groups, disciplines)) => {
+                self.teacher_dashboard.set_groups(groups);
+                self.teacher_dashboard.set_disciplines(disciplines);
+                Task::none()
+            }
+            Message::TeacherStudentsLoaded(grades) => {
+                self.teacher_dashboard.set_students(grades);
+                Task::none()
+            }
+            Message::TeacherSelectGroup(group) => self.teacher_dashboard.select_group(group),
+            Message::TeacherSelectDiscipline(discipline) => {
+                self.teacher_dashboard.select_discipline(discipline)
+            }
+            Message::Error(err) => {
+                eprint!("{err}");
                 Task::none()
             }
         }
